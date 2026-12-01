@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """哈基米杂货铺 · 健康探针与错误解释器（轻量常驻）"""
-import json, os, re, subprocess, time, urllib.request
+import grp
+import json, os, re, subprocess, sys, time, urllib.request
 from datetime import datetime
 
-OUT = '/tmp/hakimi_status_errors.json'
+OUT = os.environ.get('MONITOR_JSON_PATH', '/tmp/hakimi_status_errors.json')
+JSON_MODE = int(os.environ.get('MONITOR_JSON_MODE', '640'), 8)
+JSON_GROUP = os.environ.get('MONITOR_JSON_GROUP', '')
 NGINX_ERR = '/var/log/nginx/error.log'
 INTERVAL = 30
 HISTORY_MAX = 30
@@ -115,12 +118,20 @@ def main():
         }
         tmp = OUT + '.tmp'
         try:
-            with open(tmp, 'w', encoding='utf-8') as f:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, JSON_MODE)
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
                 json.dump(data, f, ensure_ascii=False, indent=1)
+                f.flush()
+                os.fsync(f.fileno())
+            os.chmod(tmp, JSON_MODE)
+            group = JSON_GROUP or 'www-data'
+            try:
+                os.chown(tmp, -1, grp.getgrnam(group).gr_gid)
+            except (KeyError, PermissionError):
+                pass
             os.replace(tmp, OUT)
-            os.chmod(OUT, 0o644)
-        except Exception:
-            pass
+        except Exception as e:
+            print('[monitor] 写入 %s 失败: %s' % (OUT, e), file=sys.stderr)
         time.sleep(INTERVAL)
 
 if __name__ == '__main__':

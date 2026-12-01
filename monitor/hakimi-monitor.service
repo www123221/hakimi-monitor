@@ -4,6 +4,7 @@ After=network.target new-api.service
 
 [Service]
 Type=simple
+EnvironmentFile=-/etc/hakimi-monitor.env
 ExecStart=/usr/bin/python3 /opt/hakimi-monitor/monitor.py
 Restart=always
 RestartSec=5

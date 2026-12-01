@@ -4,6 +4,7 @@ After=network.target new-api.service
 
 [Service]
 Type=simple
+EnvironmentFile=-/etc/hakimi-explain.env
 ExecStart=/usr/bin/python3 /opt/hakimi-explain/shim.py
 Restart=always
 RestartSec=3

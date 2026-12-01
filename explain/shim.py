@@ -1,10 +1,24 @@
 #!/usr/bin/env python3
-"""哈基米中转站错误解释垫片：只改写非 2xx 响应，2xx/SSE 原样流式转发。"""
-import http.client, json, re
+"""HTTP error-explainer shim between Nginx and an LLM gateway.
+
+Only non-2xx responses are rewritten (append a short Chinese hint to the
+error message).  2xx responses, including SSE streams, are forwarded as a
+chunked stream without buffering.
+"""
+import http.client
+import json
+import os
+import re
+import socket
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-UPSTREAM = ('127.0.0.1', 3000)
-LISTEN = ('127.0.0.1', 3001)
+UPSTREAM_HOST = os.environ.get('SHIM_UPSTREAM_HOST', '127.0.0.1')
+UPSTREAM_PORT = int(os.environ.get('SHIM_UPSTREAM_PORT', '3000'))
+LISTEN_HOST = os.environ.get('SHIM_LISTEN_HOST', '127.0.0.1')
+LISTEN_PORT = int(os.environ.get('SHIM_LISTEN_PORT', '3001'))
+MAX_REQUEST_BODY = int(os.environ.get('SHIM_MAX_REQUEST_BODY', str(10 * 1024 * 1024)))
+MAX_ERROR_BODY = int(os.environ.get('SHIM_MAX_ERROR_BODY', str(1024 * 1024)))
+UPSTREAM_TIMEOUT = float(os.environ.get('SHIM_UPSTREAM_TIMEOUT', '300'))
 
 EXPLAIN = {
     400: '请求格式或参数有误',
@@ -20,122 +34,223 @@ EXPLAIN = {
     503: '上游拥堵或暂时不可用',
     504: '网关超时：上游响应过慢',
 }
-DEFAULT = '请求失败：请稍后再试'
+DEFAULT_EXPLAIN = '请求失败：请稍后再试'
 
-def pick(status, text=''):
+HOP_BY_HOP = {
+    'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
+    'te', 'trailer', 'transfer-encoding', 'upgrade',
+}
+
+
+def pick_explain(status, text=''):
     if status in EXPLAIN:
         return EXPLAIN[status]
     if re.search(r'overload|high demand|unavailable', text, re.I):
         return '上游拥堵或暂时不可用'
     if re.search(r'timeout|timed out', text, re.I):
         return '请求超时，请重试'
-    return DEFAULT
+    return DEFAULT_EXPLAIN
+
 
 def append_explain(text, status):
-    note = pick(status, text)
+    """Append a Chinese hint to an error body; never raises."""
+    note = pick_explain(status, text)
     if '💡 解释' in text:
         return text
     line = '\n💡 解释：' + note
     try:
         obj = json.loads(text)
     except Exception:
-        return text.rstrip() + line
-    target = None
+        return text.rstrip() + line if text.strip() else json.dumps(
+            {'error': {'message': note.lstrip('\n'), 'code': str(status)}}, ensure_ascii=False)
     if isinstance(obj, dict):
         err = obj.get('error')
         if isinstance(err, dict) and isinstance(err.get('message'), str):
-            target = err
-        elif isinstance(err, str):
+            err['message'] = err['message'].rstrip() + line
+            return json.dumps(obj, ensure_ascii=False)
+        if isinstance(err, str):
             obj['error'] = err + line
             return json.dumps(obj, ensure_ascii=False)
-        elif isinstance(obj.get('message'), str):
-            target = obj
-    if isinstance(target, dict):
-        target['message'] = target['message'].rstrip() + line
-        return json.dumps(obj, ensure_ascii=False)
-    if isinstance(obj, dict):
+        if isinstance(obj.get('message'), str):
+            obj['message'] = obj['message'].rstrip() + line
+            return json.dumps(obj, ensure_ascii=False)
         obj['explain'] = note
         return json.dumps(obj, ensure_ascii=False)
     return text.rstrip() + line
 
+
+def _read_chunked(rfile):
+    """Read a chunked request body, return (body, too_large)."""
+    body = bytearray()
+    while True:
+        line = rfile.readline(1024)
+        if not line:
+            break
+        try:
+            size = int(line.split(b';', 1)[0].strip(), 16)
+        except ValueError:
+            raise ValueError('bad chunk size')
+        if size == 0:
+            # consume trailers
+            while True:
+                t = rfile.readline(1024)
+                if not t or t in (b'\r\n', b'\n'):
+                    break
+            break
+        if len(body) + size > MAX_REQUEST_BODY:
+            raise OverflowError('request body too large')
+        chunk = rfile.read(size)
+        if len(chunk) < size:
+            raise ValueError('truncated chunk')
+        body.extend(chunk)
+        rfile.read(2)  # CRLF
+    return bytes(body)
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
-    def log_message(self, *a):
+    server_version = 'hakimi-shim/1.1'
+    sys_version = ''
+
+    def log_message(self, *args):
         pass
 
-    def handle_one_request(self):
-        try:
-            self.raw_requestline = self.rfile.readline(65537)
-            if len(self.raw_requestline) > 65536:
-                self.requestline = ''; self.request_version = ''; self.command = ''
-                self.send_error(414); return
-            if not self.raw_requestline:
-                self.close_connection = True; return
-            if not self.parse_request():
-                return
-            self.proxy()
-        except (BrokenPipeError, ConnectionResetError):
-            self.close_connection = True
-        except Exception:
-            try:
-                body = b'{"error":{"message":"\\u8bf7\\u6c42\\u5931\\u8d25\\n\\ud83d\\udca1 \\u89e3\\u91ca\\uff1a\\u7f51\\u5173\\u9519\\u8bef\\uff0c\\u8bf7\\u7a0d\\u540e\\u91cd\\u8bd5"}}'
-                self.send_response(502)
-                self.send_header('Content-Type', 'application/json; charset=utf-8')
-                self.send_header('Content-Length', str(len(body)))
-                self.end_headers(); self.wfile.write(body)
-            except Exception:
-                pass
-            self.close_connection = True
+    def _send_json_error(self, status, note):
+        body = json.dumps({'error': {'message': note, 'code': str(status)}},
+                          ensure_ascii=False).encode('utf-8')
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        if self.command != 'HEAD':
+            self.wfile.write(body)
 
-    def proxy(self):
-        n = int(self.headers.get('Content-Length') or 0)
-        body = self.rfile.read(n) if n else None
-        conn = http.client.HTTPConnection(*UPSTREAM, timeout=300)
+    def _read_body(self):
+        te = (self.headers.get('Transfer-Encoding') or '').lower()
+        cl = self.headers.get('Content-Length')
+        if te and 'chunked' not in te:
+            raise ValueError('unsupported transfer-encoding')
+        if te and 'chunked' in te and cl is not None:
+            raise ValueError('both content-length and chunked')
+        if te and 'chunked' in te:
+            return _read_chunked(self.rfile)
+        if cl is not None:
+            try:
+                n = int(cl)
+            except ValueError:
+                raise ValueError('bad content-length')
+            if n < 0 or n > MAX_REQUEST_BODY:
+                raise OverflowError('request body too large')
+            return self.rfile.read(n) if n else b''
+        return b'' if self.command in ('POST', 'PUT', 'PATCH') else None
+
+    def _proxy(self):
+        try:
+            body = self._read_body()
+        except OverflowError:
+            return self._send_json_error(413, '请求体过大')
+        except ValueError:
+            return self._send_json_error(400, '请求头或请求体格式不合法')
+
         headers = {}
         for k, v in self.headers.items():
-            if k.lower() in ('host', 'connection', 'content-length', 'transfer-encoding', 'accept-encoding'):
+            if k.lower() in HOP_BY_HOP or k.lower() in ('host', 'content-length', 'accept-encoding'):
                 continue
             headers[k] = v
-        headers['Host'] = '127.0.0.1:3000'
+        headers['Host'] = '%s:%d' % (UPSTREAM_HOST, UPSTREAM_PORT)
         headers['Accept-Encoding'] = 'identity'
         if body is not None:
             headers['Content-Length'] = str(len(body))
-        conn.request(self.command, self.path, body=body, headers=headers)
-        r = conn.getresponse()
-        status = r.status
-        ctype = r.getheader('Content-Type', 'application/json; charset=utf-8')
+
+        conn = http.client.HTTPConnection(UPSTREAM_HOST, UPSTREAM_PORT, timeout=UPSTREAM_TIMEOUT)
+        try:
+            conn.request(self.command, self.path, body=body, headers=headers)
+            resp = conn.getresponse()
+            self._relay(resp)
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+        except (http.client.HTTPException, OSError, socket.timeout):
+            try:
+                self._send_json_error(502, '网关错误：上游无响应\n💡 解释：上游服务暂时不可用')
+            except Exception:
+                pass
+            self.close_connection = True
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def _relay(self, resp):
+        status = resp.status
+        no_body = self.command == 'HEAD' or status in (204, 304) or 100 <= status < 200
+
+        if no_body:
+            self.send_response(status)
+            for k, v in resp.getheaders():
+                if k.lower() not in HOP_BY_HOP:
+                    self.send_header(k, v)
+            self.end_headers()
+            return
 
         if 200 <= status < 300:
             self.send_response(status)
-            for k, v in r.getheaders():
-                if k.lower() in ('transfer-encoding', 'content-length', 'connection'):
+            for k, v in resp.getheaders():
+                if k.lower() in HOP_BY_HOP or k.lower() == 'content-length':
                     continue
                 self.send_header(k, v)
-            if not r.getheader('Content-Type'):
-                self.send_header('Content-Type', ctype)
             self.send_header('Transfer-Encoding', 'chunked')
             self.end_headers()
             try:
                 while True:
-                    chunk = r.read(4096)
+                    chunk = resp.read(4096)
                     if not chunk:
                         break
                     self.wfile.write(b'%X\r\n' % len(chunk) + chunk + b'\r\n')
                     self.wfile.flush()
                 self.wfile.write(b'0\r\n\r\n')
                 self.wfile.flush()
-            finally:
-                conn.close()
-        else:
-            raw = r.read()
-            text = raw.decode('utf-8', 'replace')
-            out = append_explain(text, status).encode('utf-8')
-            self.send_response(status)
-            self.send_header('Content-Type', ctype)
-            self.send_header('Content-Length', str(len(out)))
-            self.end_headers()
-            self.wfile.write(out)
-            conn.close()
+            except (BrokenPipeError, ConnectionResetError):
+                self.close_connection = True
+            return
+
+        # non-2xx: read bounded, then rewrite
+        try:
+            raw = resp.read(MAX_ERROR_BODY + 1)
+        except (http.client.HTTPException, OSError, socket.timeout):
+            raw = b''
+        if len(raw) > MAX_ERROR_BODY:
+            return self._send_json_error(502, '网关错误：上游错误响应过大\n💡 解释：上游返回异常')
+        text = raw.decode('utf-8', 'replace')
+        out = append_explain(text, status).encode('utf-8')
+        self.send_response(status)
+        for k, v in resp.getheaders():
+            if k.lower() in HOP_BY_HOP or k.lower() in ('content-length', 'content-encoding'):
+                continue
+            self.send_header(k, v)
+        if not resp.getheader('Content-Type'):
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('Content-Length', str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = lambda self: self._proxy()
+
+    def handle_one_request(self):
+        try:
+            super().handle_one_request()
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def main():
+    Server((LISTEN_HOST, LISTEN_PORT), Handler).serve_forever()
+
 
 if __name__ == '__main__':
-    ThreadingHTTPServer(LISTEN, Handler).serve_forever()
+    main()

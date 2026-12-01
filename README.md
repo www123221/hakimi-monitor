@@ -68,15 +68,34 @@ cd hakimi-monitor
 sudo bash deploy/install.sh
 ```
 
-安装脚本会：装文件、起两个 systemd 服务、生成监控页密码，并提示你把 `explain/nginx-explain.conf` 合并进现有站点配置。
+安装脚本会：
 
-然后：
+1. 装文件、起两个 systemd 服务（`hakimi-monitor`、`hakimi-explain`）
+2. 生成 Nginx 片段
+3. 生成监控页 Basic Auth 密码文件（属主按 `NGINX_USER`/`NGINX_GROUP` 自动探测）
+4. 打印初始密码（**只显示一次**，也可用 `MONITOR_PASS=...` 指定）
+
+### Nginx 配置分三段放
+
+| 片段 | 放到哪 | 内容 |
+|---|---|---|
+| `explain/nginx-http-limits.conf` | `http {}`（安装后位于 `/etc/nginx/conf.d/hakimi-limits.conf`） | `map`、`limit_req_zone` |
+| `explain/nginx-v1-server.conf` | 站点 `server {}` 内 `include /etc/nginx/snippets/hakimi-v1.conf;` | `/v1/` 转发到垫片 + 429/502 兜底 |
+| `explain/nginx-monitor-server.conf` | 同一 `server {}` 内 `include /etc/nginx/snippets/hakimi-monitor.conf;` | `/monitor/` 页面与 JSON + Basic Auth |
+
+> `limit_req_zone` 是 **http 级指令**，放进 `server {}` 会导致 `nginx -t` 失败。
 
 ```bash
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
-访问 `https://your-gateway.example.com/monitor/`（用户名 `hakimi`，密码安装时打印）。
+访问 `https://your-gateway.example.com/monitor/`（用户名 `hakimi`，密码为安装时打印的那一串）。
+
+**在 `nginx -t` 通过并 reload 之前，不要把监控页端口对外开放。**
+
+### 监控数据权限
+
+`monitor.py` 默认把 JSON 写成 `640`，属组取 `MONITOR_JSON_GROUP`（安装时自动设为 Nginx 用户组），因此 Nginx 能读、其他用户不能读。写入使用同目录临时文件 + `os.replace`，失败会写 systemd 日志。
 
 ## 配置项
 
@@ -102,6 +121,21 @@ sudo nginx -t && sudo systemctl reload nginx
 
 要加自己的规则，改 `monitor.py` 的 `EXPLAINS` 和 `shim.py` 的 `EXPLAIN` 即可。
 
+## 测试
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+测试使用本地 mock upstream 和临时端口，不需要真实 API Key 或生产服务器，覆盖：
+
+- 错误 JSON 改写（标准/字符串/普通 message/纯文本/已含解释）
+- 请求体转发、chunked、长度冲突、超限 413
+- 200、SSE、204、304、HEAD 的响应处理
+- 非 2xx 响应头保留（Retry-After / WWW-Authenticate / Request-Id）与 Content-Length 重算
+- 上游不可达时的 502 兜底
+- Nginx 片段上下文与脱敏扫描
+
 ## 脱敏
 
 导出包中所有真实信息已替换为占位符：
@@ -114,7 +148,8 @@ sudo nginx -t && sudo systemctl reload nginx
 
 ## 安全提醒
 
-- 状态页务必加认证（示例用 Nginx Basic Auth），不要裸奔
+- 状态页务必加认证（`nginx-monitor-server.conf` 已内置 Basic Auth），不要裸奔
+- 安装脚本不会把密码写进日志文件；终端打印仅一次，请立即保存
 - `/tmp` 下的 JSON 只读给本机 Nginx，别对外暴露目录
 - 垫片只监听 `127.0.0.1`，绝不要绑 `0.0.0.0`
 - 生产改动前先备份 Nginx 配置

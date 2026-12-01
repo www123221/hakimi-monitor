@@ -12,6 +12,7 @@ MemoryMax=64M
 NoNewPrivileges=true
 ProtectSystem=full
 StandardOutput=null
+StandardError=journal
 StandardError=null
 
 [Install]

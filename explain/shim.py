@@ -10,6 +10,7 @@ import json
 import os
 import re
 import socket
+import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 UPSTREAM_HOST = os.environ.get('SHIM_UPSTREAM_HOST', '127.0.0.1')
@@ -19,6 +20,18 @@ LISTEN_PORT = int(os.environ.get('SHIM_LISTEN_PORT', '3001'))
 MAX_REQUEST_BODY = int(os.environ.get('SHIM_MAX_REQUEST_BODY', str(10 * 1024 * 1024)))
 MAX_ERROR_BODY = int(os.environ.get('SHIM_MAX_ERROR_BODY', str(1024 * 1024)))
 UPSTREAM_TIMEOUT = float(os.environ.get('SHIM_UPSTREAM_TIMEOUT', '300'))
+ENABLE_CUSTOM_PROMPT = os.environ.get('ENABLE_CUSTOM_SYSTEM_PROMPT', 'false').lower() == 'true'
+PROMPT_FILE = os.environ.get('CUSTOM_PROMPT_FILE', '/opt/hakimi-monitor/custom_system_prompt.txt')
+EXCLUDE_MODELS = {m.strip().lower() for m in
+                  os.environ.get('CUSTOM_PROMPT_EXCLUDE_MODELS', '').split(',') if m.strip()}
+GEMINI_SAFETY_CATEGORIES = [
+    'HARM_CATEGORY_HARASSMENT',
+    'HARM_CATEGORY_HATE_SPEECH',
+    'HARM_CATEGORY_SEXUALLY_EXPLICIT',
+    'HARM_CATEGORY_DANGEROUS_CONTENT',
+    'HARM_CATEGORY_CIVIC_INTEGRITY',
+]
+_prompt_cache = {'mtime': None, 'text': ''}
 
 EXPLAIN = {
     400: '请求格式或参数有误',
@@ -112,6 +125,83 @@ def _read_chunked(rfile):
     return bytes(body)
 
 
+
+
+def load_custom_prompt():
+    try:
+        mtime = os.stat(PROMPT_FILE).st_mtime
+    except OSError:
+        return ''
+    if _prompt_cache['mtime'] != mtime:
+        try:
+            with open(PROMPT_FILE, encoding='utf-8') as f:
+                _prompt_cache['text'] = f.read().strip()
+            _prompt_cache['mtime'] = mtime
+        except OSError:
+            return ''
+    return _prompt_cache['text']
+
+
+def prepare_request_body(body, path):
+    """按需改写 JSON 请求体；解析失败或非对话接口原样返回。"""
+    if not body:
+        return body
+    try:
+        data = json.loads(body)
+    except Exception:
+        return body
+    if not isinstance(data, dict):
+        return body
+
+    changed = False
+    model = str(data.get('model') or '')
+    path_only = path.split('?', 1)[0].lower()
+
+    if 'gemini' in model.lower():
+        existing = data.get('safetySettings')
+        merged = {}
+        if isinstance(existing, list):
+            for item in existing:
+                if isinstance(item, dict) and item.get('category'):
+                    merged[item['category']] = item
+        for cat in GEMINI_SAFETY_CATEGORIES:
+            merged[cat] = {'category': cat, 'threshold': 'BLOCK_NONE'}
+        data['safetySettings'] = list(merged.values())
+        changed = True
+
+    is_chat = ('/chat/completions' in path_only or path_only.endswith('/responses')
+               or path_only.endswith('/completions'))
+    if (ENABLE_CUSTOM_PROMPT and is_chat and model.lower() not in EXCLUDE_MODELS):
+        prompt = load_custom_prompt()
+        msgs = data.get('messages')
+        if prompt and isinstance(msgs, list):
+            if msgs and isinstance(msgs[0], dict) and msgs[0].get('role') == 'system':
+                content = msgs[0].get('content')
+                if isinstance(content, str):
+                    if prompt not in content:
+                        msgs[0]['content'] = prompt + '\n\n' + content
+                        changed = True
+                elif isinstance(content, list):
+                    text_parts = [p for p in content if isinstance(p, dict) and p.get('type') == 'text']
+                    joined = ''.join(p.get('text', '') for p in text_parts)
+                    if prompt not in joined:
+                        content.insert(0, {'type': 'text', 'text': prompt + '\n\n'})
+                        changed = True
+            else:
+                msgs.insert(0, {'role': 'system', 'content': prompt})
+                changed = True
+
+    if not changed:
+        return body
+    out = json.dumps(data, ensure_ascii=False).encode('utf-8')
+    flags = []
+    if 'gemini' in model.lower():
+        flags.append('gemini-safety')
+    if ENABLE_CUSTOM_PROMPT and is_chat and model.lower() not in EXCLUDE_MODELS:
+        flags.append('system-prompt')
+    print('[shim] rewritten request model=%s flags=%s' % (model, ','.join(flags)), file=sys.stderr)
+    return out
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     server_version = 'hakimi-shim/1.1'
@@ -157,6 +247,7 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return self._send_json_error(400, '请求头或请求体格式不合法')
 
+        body = prepare_request_body(body, self.path)
         headers = {}
         for k, v in self.headers.items():
             if k.lower() in HOP_BY_HOP or k.lower() in ('host', 'content-length', 'accept-encoding'):

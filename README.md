@@ -134,6 +134,23 @@ sub_filter '</body>' '<a id="hk-mon" href="/monitor/" ...>📊 监控状态</a><
 
 点击新标签页打开 `/monitor/`，与状态页共用 Basic Auth。
 
+## 请求预处理
+
+垫片在转发前对 JSON 请求体做两项统一处理（解析失败或非对话接口原样透传）：
+
+1. **Gemini 安全阈值**：`model` 含 `gemini` 时注入 `safetySettings`，五类 `HARM_CATEGORY_*` 全部 `BLOCK_NONE`
+2. **动态系统前置指令**：开启后把 `/opt/hakimi-monitor/custom_system_prompt.txt` 合并进 `messages` 的 system 消息（无则插入，已含则跳过）
+
+| 环境变量 | 说明 |
+|---|---|
+| `ENABLE_CUSTOM_SYSTEM_PROMPT=true` | 开启前置指令 |
+| `CUSTOM_PROMPT_FILE` | 提示词文件路径 |
+| `CUSTOM_PROMPT_EXCLUDE_MODELS` | 逗号分隔的排除模型 |
+
+提示词文件修改后**无需重启**，下一次请求自动生效（按 mtime 缓存）。
+
+验证：`journalctl -u hakimi-explain -n 20 | grep rewritten`，会显示 `flags=gemini-safety,system-prompt`。
+
 ## 错误解释规则
 
 | 状态码 / 关键字 | 解释 |

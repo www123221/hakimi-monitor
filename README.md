@@ -2,6 +2,7 @@
 
 > 给自建 LLM 中转站加一双「眼睛」和一张「嘴」：轻量探针盯健康、错误日志配中文解释、客户端报错自动附一行人话。
 
+![ci](https://github.com/www123221/hakimi-monitor/actions/workflows/ci.yml/badge.svg)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 ![python](https://img.shields.io/badge/python-3.10%2B-informational)
 ![memory](https://img.shields.io/badge/内存-约%2025%20MB-brightgreen)

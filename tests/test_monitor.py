@@ -20,8 +20,8 @@ class SanitizeTest(unittest.TestCase):
         self.assertNotIn('8.8.4.4', out)
 
     def test_private_paths(self):
-        out = monitor.sanitize('open /etc/zishuo/pass failed')
-        self.assertNotIn('/etc/zishuo', out)
+        out = monitor.sanitize('open /etc/example/secret failed')
+        self.assertNotIn('/etc/example', out)
 
     def test_long_random(self):
         out = monitor.sanitize('token=' + 'a' * 40)

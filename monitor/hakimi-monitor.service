@@ -1,0 +1,18 @@
+[Unit]
+Description=Hakimi New-API health probe and error explainer
+After=network.target new-api.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/hakimi-monitor/monitor.py
+Restart=always
+RestartSec=5
+MemoryMax=64M
+NoNewPrivileges=true
+ProtectSystem=full
+ReadWritePaths=/tmp
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=multi-user.target

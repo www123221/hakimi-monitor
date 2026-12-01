@@ -1,0 +1,17 @@
+[Unit]
+Description=Hakimi error explainer shim (non-2xx only)
+After=network.target new-api.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/hakimi-explain/shim.py
+Restart=always
+RestartSec=3
+MemoryMax=64M
+NoNewPrivileges=true
+ProtectSystem=full
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=multi-user.target

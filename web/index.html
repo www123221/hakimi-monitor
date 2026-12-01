@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#FFFDF9">
+<title>🐾 哈基米 · 监控</title>
+<style>
+  :root{--bg:#FFFDF9;--ink:#4A4038;--sub:#9C8F84;--peach:#FFD9CC;--mint:#CDEFE3;
+    --vanilla:#FFF3C4;--red:#E5785F;--card:#fff;--shadow:0 10px 26px rgba(196,164,140,.18)}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;
+    min-height:100dvh;padding:22px 16px calc(28px + env(safe-area-inset-bottom))}
+  .wrap{max-width:520px;margin:0 auto}
+  h1{font-size:18px;margin:0 0 4px}
+  .sub{font-size:12px;color:var(--sub);margin:0 0 18px}
+  .card{background:var(--card);border-radius:22px;padding:18px;box-shadow:var(--shadow);margin-bottom:14px}
+  .row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+  .dot{width:10px;height:10px;border-radius:50%;background:#37c08a;box-shadow:0 0 0 5px rgba(55,192,138,.15)}
+  .dot.bad{background:var(--red);box-shadow:0 0 0 5px rgba(229,120,95,.15)}
+  .big{font-size:26px;font-weight:700;letter-spacing:.02em}
+  .muted{font-size:12px;color:var(--sub)}
+  .err{border-left:4px solid var(--red);padding:12px 14px;border-radius:0 14px 14px 0;background:#FFF8F5;margin-top:10px}
+  .err:first-child{margin-top:0}
+  .err .top{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .code{font-weight:700;font-size:13px;color:#B04A35;background:#FFE3DA;border-radius:8px;padding:2px 8px}
+  .explain{font-size:12px;color:#8A4B33;background:var(--vanilla);border-radius:8px;padding:3px 8px}
+  .raw{font-size:11px;color:var(--sub);margin-top:6px;word-break:break-all;line-height:1.6}
+  .time{font-size:11px;color:var(--sub);margin-top:4px}
+  .empty{font-size:13px;color:var(--sub);text-align:center;padding:10px 0}
+  .foot{font-size:11px;color:var(--sub);text-align:center;margin-top:6px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>🐾 哈基米杂货铺 · 状态</h1>
+  <p class="sub">探针每 30 秒刷新，页面每 15 秒拉取一次</p>
+
+  <div class="card">
+    <div class="row">
+      <div>
+        <div class="muted">探针状态</div>
+        <div class="row" style="justify-content:flex-start;gap:8px;margin-top:6px">
+          <span class="dot" id="dot"></span><span class="big" id="state">—</span>
+        </div>
+      </div>
+      <div style="text-align:right">
+        <div class="muted">延迟</div>
+        <div class="big" id="latency">—</div>
+      </div>
+    </div>
+    <div class="muted" id="updated" style="margin-top:10px">最近更新：—</div>
+  </div>
+
+  <div class="card">
+    <div class="row" style="margin-bottom:10px">
+      <b style="font-size:14px">最近异常</b>
+      <span class="muted" id="count">0 条</span>
+    </div>
+    <div id="list"><div class="empty">暂无异常，一切正常 🍥</div></div>
+  </div>
+
+  <p class="foot">数据已脱敏 · 仅本次会话可见</p>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+function esc(s){ const d=document.createElement('div'); d.textContent = s==null?'':String(s); return d.innerHTML; }
+function render(d){
+  const p = d.probe || {};
+  $('dot').className = 'dot' + (p.ok ? '' : ' bad');
+  $('state').textContent = p.ok ? '在线' : '异常';
+  $('latency').textContent = (p.latency_ms != null ? p.latency_ms : '—') + ' ms';
+  $('updated').textContent = '最近更新：' + (d.updated_at || '—');
+
+  const errs = d.errors || [];
+  $('count').textContent = errs.length + ' 条';
+  if (!errs.length){ $('list').innerHTML = '<div class="empty">暂无异常，一切正常 🍥</div>'; return; }
+  $('list').innerHTML = errs.map(e => `
+    <div class="err">
+      <div class="top">
+        ${e.code ? `<span class="code">${esc(e.code)}</span>` : ''}
+        <span class="explain">${esc(e.explain)}</span>
+      </div>
+      <div class="raw">${esc(e.raw)}</div>
+      <div class="time">${esc(e.time || '')} · ${esc(e.source || '')}</div>
+    </div>`).join('');
+}
+async function load(){
+  try{
+    const r = await fetch('/monitor/status.json', {cache:'no-store'});
+    if(!r.ok) throw new Error(r.status);
+    render(await r.json());
+  }catch(e){
+    $('dot').className = 'dot bad'; $('state').textContent = '读取失败';
+  }
+}
+load(); setInterval(load, 15000);
+</script>
+</body>
+</html>

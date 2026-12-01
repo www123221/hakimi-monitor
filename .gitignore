@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+*.log
+.env
+.env.*
+*.local
+hakimi_status_errors.json
+monitor.pass
+*.tmp
+.DS_Store

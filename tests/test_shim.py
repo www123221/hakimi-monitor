@@ -239,6 +239,9 @@ class ShimTest(unittest.TestCase):
             out = msg_of(shim.append_explain(raw, code))
             self.assertIn('💡 解释', out)
             self.assertIn(keyword, out)
+        self.assertIn('余额', shim.pick_explain(402))
+        self.assertIn('余额', shim.pick_explain(500, 'insufficient balance'))
+        self.assertIn('限流', shim.pick_explain(429, 'TPM exceeded'))
         already = '{"error":{"message":"x\\n💡 解释：已存在"}}'
         self.assertEqual(shim.append_explain(already, 500).count('💡'), 1)
 

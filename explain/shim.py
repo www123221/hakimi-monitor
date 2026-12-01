@@ -23,6 +23,7 @@ UPSTREAM_TIMEOUT = float(os.environ.get('SHIM_UPSTREAM_TIMEOUT', '300'))
 EXPLAIN = {
     400: '请求格式或参数有误',
     401: '鉴权失败：令牌无效或未登录',
+    402: '账户余额或免费额度不足，请充值后再试',
     403: '无权限访问该资源',
     404: '接口或模型不存在',
     408: '请求超时，请重试',
@@ -43,10 +44,14 @@ HOP_BY_HOP = {
 
 
 def pick_explain(status, text=''):
+    if re.search(r'insufficient|余额|balance|quota exceeded|额度不足', text, re.I):
+        return '账户余额或免费额度不足，请充值后再试'
+    if status == 429:
+        return '触发限流：TPM/RPM 过高，请稍后再试'
     if status in EXPLAIN:
         return EXPLAIN[status]
-    if re.search(r'overload|high demand|unavailable', text, re.I):
-        return '上游拥堵或暂时不可用'
+    if re.search(r'overload|high demand|unavailable|busy', text, re.I):
+        return '上游节点繁忙或暂时不可用'
     if re.search(r'timeout|timed out', text, re.I):
         return '请求超时，请重试'
     return DEFAULT_EXPLAIN

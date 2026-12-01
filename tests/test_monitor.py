@@ -34,6 +34,10 @@ class ExplainTest(unittest.TestCase):
         self.assertIn('上游', monitor.explain('status code: 503'))
         self.assertIn('鉴权', monitor.explain('401 Unauthorized'))
 
+    def test_balance_codes(self):
+        self.assertIn('余额', monitor.explain('402 Payment Required'))
+        self.assertIn('余额', monitor.explain('Sorry, your account balance is insufficient'))
+
     def test_abort_and_timeout(self):
         self.assertIn('中断', monitor.explain('Software caused connection abort'))
         self.assertIn('超时', monitor.explain('upstream timed out'))
@@ -62,6 +66,7 @@ class UsageTest(unittest.TestCase):
         now = int(datetime.now().timestamp())
         con.execute('INSERT INTO logs VALUES (1,2,?,10,5,100,\'m-a\')', (now,))
         con.execute('INSERT INTO logs VALUES (2,2,?,20,5,100,\'m-a\')', (now,))
+        con.execute('INSERT INTO logs VALUES (3,2,?,7,3,0,\'deepseek-ai/DeepSeek-V3.2\')', (now,))
         con.commit(); con.close()
 
         from datetime import timezone
@@ -84,5 +89,6 @@ class UsageTest(unittest.TestCase):
         self.assertEqual(u['limited'], 1)
         self.assertEqual(u['tokens']['total'], 40)
         self.assertEqual(u['quota_used'], 200)
-        self.assertEqual(u['models'], [{'name': 'm-a', 'count': 2}])
+        self.assertEqual(u['models'][0], {'name': 'm-a', 'count': 2})
+        self.assertIn('deepseek-ai/DeepSeek-V3.2', [m['name'] for m in u['models']])
         self.assertTrue(u['note'])

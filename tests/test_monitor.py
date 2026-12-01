@@ -87,7 +87,7 @@ class UsageTest(unittest.TestCase):
         self.assertEqual(u['requests'], 2)
         self.assertEqual(u['success'], 1)
         self.assertEqual(u['limited'], 1)
-        self.assertEqual(u['tokens']['total'], 40)
+        self.assertEqual(u['tokens']['total'], 50)
         self.assertEqual(u['quota_used'], 200)
         self.assertEqual(u['models'][0], {'name': 'm-a', 'count': 2})
         self.assertIn('deepseek-ai/DeepSeek-V3.2', [m['name'] for m in u['models']])

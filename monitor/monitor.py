@@ -17,6 +17,7 @@ HISTORY_MAX = 30
 ERRORS_MAX = 12
 
 EXPLAINS = [
+    (r'insufficient|balance|余额不足', '账户余额或免费额度不足'),
     (r'\b429\b', '请求过于频繁：额度或每分钟限流'),
     (r'\b503\b', '上游节点繁忙或暂时不可用'),
     (r'\b502\b', '网关错误：上游无响应'),

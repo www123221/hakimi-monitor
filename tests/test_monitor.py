@@ -44,3 +44,45 @@ class ExplainTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class UsageTest(unittest.TestCase):
+    def test_collect_usage_with_fixtures(self):
+        import sqlite3, tempfile, time, os
+        from datetime import datetime, timedelta, timezone
+        d = tempfile.mkdtemp()
+        db = os.path.join(d, 'test.db')
+        con = sqlite3.connect(db)
+        con.execute('CREATE TABLE logs (id INTEGER PRIMARY KEY, type INT, created_at INT, '
+                    'prompt_tokens INT, completion_tokens INT, quota INT, model_name TEXT)')
+        con.execute('CREATE TABLE users (id INT, quota INT)')
+        con.execute('CREATE TABLE tokens (id INT, unlimited_quota INT)')
+        con.execute('INSERT INTO users VALUES (1, 1000000)')
+        con.execute('INSERT INTO tokens VALUES (1, 1)')
+        now = int(datetime.now().timestamp())
+        con.execute('INSERT INTO logs VALUES (1,2,?,10,5,100,\'m-a\')', (now,))
+        con.execute('INSERT INTO logs VALUES (2,2,?,20,5,100,\'m-a\')', (now,))
+        con.commit(); con.close()
+
+        from datetime import timezone
+        # 访问日志：今天 200 / 429 各一条
+        today = datetime.now()
+        stamp = today.strftime('%d/%b/%Y:%H:%M:%S +0800')
+        log = os.path.join(d, 'access.log')
+        with open(log, 'w') as f:
+            f.write('127.0.0.1 - - [%s] "POST /v1/chat/completions HTTP/1.1" 200 10 "-" "x"\n' % stamp)
+            f.write('127.0.0.1 - - [%s] "POST /v1/chat/completions HTTP/1.1" 429 10 "-" "x"\n' % stamp)
+
+        old_db, old_log = monitor.DB_PATH, monitor.ACCESS_LOG
+        monitor.DB_PATH, monitor.ACCESS_LOG = db, log
+        try:
+            u = monitor.collect_usage()
+        finally:
+            monitor.DB_PATH, monitor.ACCESS_LOG = old_db, old_log
+        self.assertEqual(u['requests'], 2)
+        self.assertEqual(u['success'], 1)
+        self.assertEqual(u['limited'], 1)
+        self.assertEqual(u['tokens']['total'], 40)
+        self.assertEqual(u['quota_used'], 200)
+        self.assertEqual(u['models'], [{'name': 'm-a', 'count': 2}])
+        self.assertTrue(u['note'])

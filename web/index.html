@@ -21,6 +21,14 @@
   .dot.bad{background:var(--red);box-shadow:0 0 0 5px rgba(229,120,95,.15)}
   .big{font-size:26px;font-weight:700;letter-spacing:.02em}
   .muted{font-size:12px;color:var(--sub)}
+  .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:14px}
+  .grid3 .muted{font-size:11px;margin-bottom:2px}
+  .mid{font-size:20px;font-weight:700}
+  .note{font-size:11px;color:var(--sub);line-height:1.6;margin:8px 0 0}
+  .bar{height:8px;border-radius:999px;background:#F3E9DF;overflow:hidden;margin-top:10px}
+  .bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#FFC9B6,#FF9F86);border-radius:999px;transition:width .5s}
+  .chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+  .chip2{font-size:12px;background:#FFF3C4;color:#7A6746;border-radius:999px;padding:4px 10px}
   .err{border-left:4px solid var(--red);padding:12px 14px;border-radius:0 14px 14px 0;background:#FFF8F5;margin-top:10px}
   .err:first-child{margin-top:0}
   .err .top{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
@@ -51,6 +59,33 @@
       </div>
     </div>
     <div class="muted" id="updated" style="margin-top:10px">最近更新：—</div>
+  </div>
+
+  <div class="card" id="usage-card">
+    <div class="row">
+      <b style="font-size:14px">额度与用量</b>
+      <span class="muted" id="u-date">—</span>
+    </div>
+    <p class="note" style="margin-top:6px">当前为 Google 免费层，按每分钟/每日请求次数与 Token 配额限制（非固定美元余额）</p>
+
+    <div class="grid3">
+      <div><div class="muted">今日请求</div><div class="mid" id="u-req">—</div></div>
+      <div><div class="muted">成功</div><div class="mid" id="u-ok">—</div></div>
+      <div><div class="muted">429 限流</div><div class="mid" id="u-429">—</div></div>
+    </div>
+
+    <div class="row" style="margin-top:14px">
+      <span class="muted">Token 消耗</span>
+      <b id="u-tok">—</b>
+    </div>
+    <div class="row" style="margin-top:6px">
+      <span class="muted">已用额度点数</span>
+      <b id="u-quota">—</b>
+    </div>
+    <div class="bar" id="u-bar-wrap" style="display:none"><i id="u-bar"></i></div>
+    <p class="note" id="u-limit">—</p>
+
+    <div class="chips" id="u-models"></div>
   </div>
 
   <div class="card">
@@ -87,11 +122,40 @@ function render(d){
       <div class="time">${esc(e.time || '')} · ${esc(e.source || '')}</div>
     </div>`).join('');
 }
+
+function renderUsage(u){
+  if(!u){ return; }
+  $('u-date').textContent = u.date || '—';
+  $('u-req').textContent = u.requests != null ? u.requests : '—';
+  $('u-ok').textContent = u.success != null ? u.success : '—';
+  $('u-429').textContent = u.limited != null ? u.limited : '—';
+  const t = u.tokens || {};
+  $('u-tok').textContent = (t.total != null ? t.total.toLocaleString('zh-CN') : '—') +
+    (t.total != null ? `（入 ${t.prompt} / 出 ${t.completion}）` : '');
+  $('u-quota').textContent = (u.quota_used != null ? u.quota_used.toLocaleString('zh-CN') : '—');
+  const limit = u.quota_limit || 0, used = u.quota_used || 0;
+  if(limit > 0){
+    const pct = Math.min(100, Math.round(used / limit * 100));
+    $('u-bar-wrap').style.display = 'block';
+    $('u-bar').style.width = pct + '%';
+    $('u-limit').textContent = `额度上限 ${limit.toLocaleString('zh-CN')} 点，已用 ${pct}%`;
+  }else{
+    $('u-bar-wrap').style.display = 'none';
+    $('u-limit').textContent = u.token_unlimited ? '令牌为无限额度 · 免费层按频次限流' : '未设置额度上限';
+  }
+  const ms = u.models || [];
+  $('u-models').innerHTML = ms.length
+    ? ms.map(m => `<span class="chip2">${esc(m.name)} × ${m.count}</span>`).join('')
+    : '<span class="muted" style="font-size:12px">今日暂无调用</span>';
+}
+
 async function load(){
   try{
     const r = await fetch('/monitor/status.json', {cache:'no-store'});
     if(!r.ok) throw new Error(r.status);
-    render(await r.json());
+    const d = await r.json();
+    render(d);
+    renderUsage(d.usage);
   }catch(e){
     $('dot').className = 'dot bad'; $('state').textContent = '读取失败';
   }

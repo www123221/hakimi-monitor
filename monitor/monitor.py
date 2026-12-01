@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """哈基米杂货铺 · 健康探针与错误解释器（轻量常驻）"""
 import grp
-import json, os, re, subprocess, sys, time, urllib.request
+import json, os, re, sqlite3, subprocess, sys, time, urllib.request
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 OUT = os.environ.get('MONITOR_JSON_PATH', '/tmp/hakimi_status_errors.json')
 JSON_MODE = int(os.environ.get('MONITOR_JSON_MODE', '640'), 8)
 JSON_GROUP = os.environ.get('MONITOR_JSON_GROUP', '')
 NGINX_ERR = '/var/log/nginx/error.log'
+ACCESS_LOG = os.environ.get('MONITOR_ACCESS_LOG', '/var/log/nginx/access.log')
+DB_PATH = os.environ.get('MONITOR_DB', '/opt/new-api/data/one-api.db')
+TZ = ZoneInfo(os.environ.get('MONITOR_TZ', 'Asia/Shanghai'))
 INTERVAL = 30
 HISTORY_MAX = 30
 ERRORS_MAX = 12
@@ -97,6 +101,80 @@ def collect_errors():
             break
     return list(reversed(out))
 
+def _access_stats(today):
+    total = ok = limited = 0
+    for line in tail_file(ACCESS_LOG, 5000):
+        m = re.search(r'\[([^\]]+)\] "(\w+) ([^"]+)" (\d{3})', line)
+        if not m:
+            continue
+        try:
+            dt = datetime.strptime(m.group(1), '%d/%b/%Y:%H:%M:%S %z').astimezone(TZ)
+        except Exception:
+            continue
+        if dt.date() != today:
+            continue
+        if '/v1/' not in m.group(3):
+            continue
+        total += 1
+        code = m.group(4)
+        if code == '200':
+            ok += 1
+        elif code == '429':
+            limited += 1
+    return {'requests': total, 'success': ok, 'limited': limited}
+
+
+def _db_stats(start_ts):
+    out = {'prompt_tokens': 0, 'completion_tokens': 0, 'quota': 0, 'models': [],
+           'quota_limit': 0, 'token_unlimited': True}
+    try:
+        con = sqlite3.connect('file:%s?mode=ro' % DB_PATH, uri=True, timeout=3)
+        cur = con.cursor()
+        cur.execute("SELECT COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0), "
+                    "COALESCE(SUM(quota),0) FROM logs WHERE type=2 AND created_at>=?",
+                    (start_ts,))
+        p, c, q = cur.fetchone()
+        out.update(prompt_tokens=int(p or 0), completion_tokens=int(c or 0), quota=int(q or 0))
+        cur.execute("SELECT model_name, COUNT(*) FROM logs "
+                    "WHERE type=2 AND created_at>=? AND model_name<>'' "
+                    "GROUP BY model_name ORDER BY 2 DESC LIMIT 6", (start_ts,))
+        out['models'] = [{'name': r[0], 'count': r[1]} for r in cur.fetchall()]
+        cur.execute('SELECT quota FROM users WHERE id=1')
+        row = cur.fetchone()
+        if row:
+            out['quota_limit'] = int(row[0] or 0)
+        cur.execute('SELECT unlimited_quota FROM tokens ORDER BY id LIMIT 1')
+        row = cur.fetchone()
+        if row:
+            out['token_unlimited'] = bool(row[0])
+        con.close()
+    except Exception as e:
+        print('[monitor] 读取用量失败: %s' % e, file=sys.stderr)
+    return out
+
+
+def collect_usage():
+    now = datetime.now(TZ)
+    today = now.date()
+    start_ts = int(now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+    acc = _access_stats(today)
+    db = _db_stats(start_ts)
+    total_tokens = db['prompt_tokens'] + db['completion_tokens']
+    return {
+        'date': today.strftime('%Y-%m-%d'),
+        'requests': acc['requests'],
+        'success': acc['success'],
+        'limited': acc['limited'],
+        'tokens': {'prompt': db['prompt_tokens'], 'completion': db['completion_tokens'],
+                   'total': total_tokens},
+        'quota_used': db['quota'],
+        'quota_limit': db['quota_limit'],
+        'token_unlimited': db['token_unlimited'],
+        'models': db['models'],
+        'note': '当前为 Google 免费层，按每分钟/每日请求次数与 Token 配额限制（非固定美元余额）',
+    }
+
+
 def main():
     hist = []
     while True:
@@ -104,6 +182,7 @@ def main():
         hist.append({'t': datetime.now().strftime('%H:%M:%S'), 'ms': p['latency_ms'], 'ok': p['ok']})
         hist = hist[-HISTORY_MAX:]
         errs = collect_errors()
+        usage = collect_usage()
         counts = {}
         for e in errs:
             if e['code']:
@@ -114,6 +193,7 @@ def main():
             'history': hist,
             'errors': errs,
             'counts': counts,
+            'usage': usage,
             'sanitized': True,
         }
         tmp = OUT + '.tmp'

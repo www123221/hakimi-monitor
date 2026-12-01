@@ -14,6 +14,7 @@
 1. **探针**：每 30 秒探测一次 `/api/status`，记录状态与延迟
 2. **解释器**：扫 Nginx 错误日志与 systemd 日志，给每条错误配 10–25 字中文解释，输出脱敏 JSON
 3. **垫片**：在 Nginx 与 New-API 之间加一层只处理非 2xx 的小代理，把 `💡 解释：…` 追加到错误 `message` 末尾；200 与 SSE 原样流式透传
+4. **用量卡片**：从 New-API 的 `logs` 表与 Nginx 访问日志汇总今日请求、429、Token、额度与模型分布
 
 ## 架构
 
@@ -106,6 +107,32 @@ sudo nginx -t && sudo systemctl reload nginx
 | `monitor/monitor.py` | `NGINX_ERR` | Nginx 错误日志路径 |
 | `explain/shim.py` | `UPSTREAM` | New-API 地址，默认 `127.0.0.1:3000` |
 | `explain/shim.py` | `LISTEN` | 垫片监听地址，默认 `127.0.0.1:3001` |
+
+## 额度与用量卡片
+
+状态页顶部卡片数据来自两处（只读，不写库）：
+
+| 指标 | 来源 |
+|---|---|
+| 今日请求 / 成功 / 429 | Nginx `access.log` 中 `/v1/` 的记录 |
+| Token 消耗（入/出） | New-API `logs` 表 `type=2` 的 `prompt_tokens` + `completion_tokens` |
+| 已用额度点数 | 同上，`SUM(quota)` |
+| 模型分布 | 同上，按 `model_name` 分组 |
+| 额度上限 | `users.quota`；令牌是否无限看 `tokens.unlimited_quota` |
+
+> 卡片中明确标注：**当前为 Google 免费层，按每分钟/每日请求次数与 Token 配额限制（非固定美元余额）**。
+
+可配置环境变量：`MONITOR_DB`、`MONITOR_ACCESS_LOG`、`MONITOR_TZ`（默认 `Asia/Shanghai`）。
+
+## 主界面监控入口
+
+Nginx 在 New-API 的 HTML 响应里注入一个右下角悬浮胶囊（`sub_filter`，不改源码、不影响 `/v1/`）：
+
+```nginx
+sub_filter '</body>' '<a id="hk-mon" href="/monitor/" ...>📊 监控状态</a></body>';
+```
+
+点击新标签页打开 `/monitor/`，与状态页共用 Basic Auth。
 
 ## 错误解释规则
 
